@@ -30,8 +30,8 @@ const store = {
 const TABS = [["image", "🖼 Image"], ["prompts", "📝 Pictures & prompt"], ["edit", "✏ Edit"], ["run", "▶ Run"]];
 const VARIANTS = ["MiniMax H3 Image", "p-h3-image"];
 const PRESETS = ["short", "object", "full body", "head / face", "face attributes", "outfit", "scene / setting", "custom"];
-const AUTO_DEFAULTS = { enabled: false, style: "structured", prefix: "" };
-const AUTO_REVISION = "image-v1";
+const AUTO_DEFAULTS = { enabled: false, style: "structured", prefix: "", template: "" };
+const AUTO_REVISION = "image-v2";
 const DEFAULTS = {
   image: "", variant: VARIANTS[0], global_refs: [], global_prompt: "", picture_colors: [],
   generation_size_mode: "native", megapixels: 4.0, multiple: 32, custom_width: 2048, custom_height: 2048,
@@ -143,7 +143,7 @@ function Panel(io) {
     if (marks.length && (plan.color_guide_style || "overlay") !== "overlay") marks.push(plan.color_guide_style);
     const A = { ...AUTO_DEFAULTS, ...plan.auto_prompt };
     return JSON.stringify([plan.global_prompt || "", names.value, marks, modeOf(plan), String(plan.mask?.text || ""), plan.target || "",
-      A.style, A.prefix, AUTO_REVISION]);
+      A.template || "", A.style, A.prefix, AUTO_REVISION]);
   };
   const writePrompt = async () => {
     const j = await call("autoprompt", { plan: { ...plan } }, "Writing the prompt with the VLM…");
@@ -259,6 +259,7 @@ function Panel(io) {
   const onFilled = e => {
     const d = e.detail || {}; if ((d.image || "") !== (plan.image || "")) return;
     if (d.auto_written) plan.auto_written = d.auto_written;
+    if (typeof d.auto_template === "string") plan.auto_prompt = { ...AUTO_DEFAULTS, ...plan.auto_prompt, template: d.auto_template };
     if (d.picture_details) plan.picture_details = { ...plan.picture_details, ...d.picture_details };
     if (d.target && !plan.target) plan.target = d.target;
     if (d.image_note) plan.image_note = d.image_note;
@@ -353,6 +354,8 @@ function Panel(io) {
         h("button", { class: w.text ? "" : "pri", disabled: !!busy.value || !plan.image, onClick: writePrompt }, w.text ? "🤖 Write again" : "🤖 Write"),
         w.text ? h("button", { class: "dng", title: "forget it: the next run writes a new one", onClick: () => setPlan("auto_written", {}) }, "✕") : null,
       ]),
+      A.enabled && A.template ? h("div", { class: "hint", style: "display:block;margin-top:4px", title: A.template },
+        `Template (the node's prompt input, last run): ${A.template.slice(0, 110)}${A.template.length > 110 ? "…" : ""} · the prompt box is the request applied to it`) : null,
       A.enabled ? h("div", { class: "note", style: "margin-top:6px;padding:6px 8px" }, [
         h("div", { class: "row", style: "gap:6px;margin-bottom:4px" }, [h("b", "Written prompt"), old ? pill("older than the request / pictures / marks", "warn") : null]),
         h("textarea", { style: "min-height:140px;font-size:11px", value: w.text || "",

@@ -100,8 +100,37 @@ class PromptTest(unittest.TestCase):
         got = json.loads(M.auto_for(p))
         self.assertEqual(got[1], ["img.png", "ref_a.png", "ref_b.png"])
         self.assertEqual(got[2], [[2, "#9b30ff"], [3, "#ff2020"], "hatching"])
-        self.assertEqual(got[3:], ["frame", "woman", "", "structured", "", M.AUTO_REVISION])
+        self.assertEqual(got[3:], ["frame", "woman", "", "", "structured", "", M.AUTO_REVISION])
         self.assertNotIn(", ", M.auto_for(p).replace("<Picture 1> with", ""))   # JSON.stringify separators
+        self.assertNotEqual(M.auto_for(p, template="body_swap: ..."), M.auto_for(p, template=""))
+        p_no_img = plan(image="")
+        self.assertNotEqual(M.auto_for(p_no_img, image_sig="aaa"), M.auto_for(p_no_img, image_sig="bbb"))
+
+    def test_auto_prompt_observes_source_and_uses_prompt_input_as_template(self):
+        calls = []
+        old_gen, old_desc = SL.vlm_generate, SL.vlm_describe
+        def fake_gen(clip, prompt, images, max_tokens, *args, **kwargs):
+            calls.append((prompt, images is not None))
+            if images is not None:
+                return "A woman in a red dress stands on a sunlit balcony looking right."
+            return "body_swap: subject_definitions: <Subject 1> is the knight in <Picture 2>. summary: Replace the woman on the sunlit balcony in <Picture 1> with <Subject 1>."
+        SL.vlm_generate = fake_gen
+        SL.vlm_describe = lambda clip, imgs, instr, *a, **k: "a knight in silver armour"
+        try:
+            p = plan(global_prompt="Replace the woman with Picture 2", auto_prompt={"enabled": True, "style": "structured", "prefix": ""})
+            template = "body_swap: subject_definitions: <Subject 1> is the {details} in <Picture 2>. summary: Replace the subject of <Picture 1>."
+            text, filled = M.build_prompt(p, template, src_image(), [src_image(60, 80)], vlm=object())
+        finally:
+            SL.vlm_generate, SL.vlm_describe = old_gen, old_desc
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0][1])               # step 1: observes <Picture 1> image alone
+        self.assertFalse(calls[1][1])              # step 3: composes text-only from separated observations
+        self.assertIn("sunlit balcony", calls[1][0])
+        self.assertIn("TEMPLATE:", calls[1][0])
+        self.assertIn("Replace the woman with Picture 2", calls[1][0])
+        self.assertIn("sunlit balcony", text)
+        self.assertEqual(filled["auto_template"], template)
+        self.assertEqual(filled["auto_written"]["text"], text)
 
 
 class PlanTest(unittest.TestCase):

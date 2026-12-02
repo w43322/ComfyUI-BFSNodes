@@ -39,7 +39,7 @@ VARIANTS = ("MiniMax H3 Image", "p-h3-image")
 SIZE_MODES = ("native", "megapixels", "original", "custom")
 MODES = ("frame", "paste", "mask", "crop", "cropmask")
 INPAINT_MODES = ("per plan (panel)", "off", "only the mask")
-AUTO_REVISION = "image-v1"
+AUTO_REVISION = "image-v2"
 
 DEFAULT_PLAN = {
     "image": "", "variant": VARIANTS[0], "global_refs": [], "global_prompt": "", "picture_colors": [],
@@ -217,8 +217,8 @@ def picture_markers(text: str, n_refs: int) -> str:
             .replace("{image}", "{details@Picture 1}"))
 
 
-def auto_for(p: dict) -> str:
-    """What a written prompt was made from (the panel computes the same string): request, pictures, marks, mode."""
+def auto_for(p: dict, template: str | None = None, image_sig: str = "") -> str:
+    """What a written prompt was made from (the panel computes the same string): request, pictures, marks, mode, template."""
     SL = _sl()
     marks = []
     if p.get("color_guide"):
@@ -226,60 +226,184 @@ def auto_for(p: dict) -> str:
         if (p.get("color_guide_style") or "overlay") != "overlay":
             marks.append(p.get("color_guide_style"))
     a = {**AUTO_DEFAULTS, **(p.get("auto_prompt") or {})}
-    return json.dumps([p.get("global_prompt") or "", picture_names(p), marks, mode_of(p),
-                       str((p.get("mask") or {}).get("text") or ""), p.get("target") or "", a["style"], a["prefix"],
-                       AUTO_REVISION], separators=(",", ":"), ensure_ascii=False)
+    tmpl = str(a.get("template") or "") if template is None else str(template or "")
+    names = picture_names(p)
+    if not p.get("image") and image_sig:
+        names = [f"<image:{image_sig}>"] + names[1:]
+    return json.dumps([p.get("global_prompt") or "", names, marks, mode_of(p),
+                       str((p.get("mask") or {}).get("text") or ""), p.get("target") or "",
+                       tmpl, a["style"], a["prefix"], AUTO_REVISION], separators=(",", ":"), ensure_ascii=False)
 
+
+SOURCE_IMAGE_Q = (
+    "This image is ONLY <Picture 1>, the source image to edit (not a replacement reference). "
+    "Describe every visible person, creature or main object separately: apparent gender/age when clear, "
+    "distinctive source clothing, exact position in frame (left/center/right, foreground/background), "
+    "body pose, hand and arm position, head orientation, gaze direction and facial expression. "
+    "Describe held objects and foreground occluders, the setting/background, rendering medium/style, "
+    "lighting, shadows, colors, camera angle and framing. Do not assign any replacement reference. "
+    "Return concise English observations."
+)
 
 AUTO_RULES = {
     "structured": (
         "Write the prompt in this structure, in English, with nothing before or after it:\n"
-        "subject_definitions: one line per picture used, '<Picture n> is ...' (what it shows and its role: <Picture 1> "
-        "is the image to edit, the others give appearances, objects, styles or settings).\n"
-        "summary: [image editing + reference generation] one or two sentences saying exactly what the result shows.\n"
-        "retention_analysis: what keeps exactly as in <Picture 1> (layout, background, lighting, camera, framing, "
-        "everyone and everything not changed) and what is taken from each reference picture."),
-    "short": ("Write the prompt as a short image-edit request: two to four sentences in English, one paragraph, no "
-              "section names, no lists, no markdown. Name pictures only as <Picture n>."),
+        "subject_definitions: one line per picture used, '<Picture n> is ...' (<Picture 1> is the source image to "
+        "edit; each reference <Picture 2>, <Picture 3>... gives its visible features and role: character, object, "
+        "outfit, style or setting).\n"
+        "summary: [image editing + reference generation] one or two sentences stating exactly what the target image "
+        "shows, naming who/what in <Picture 1> is replaced by which reference.\n"
+        "detailed_description: concrete details grounded in SOURCE IMAGE OBSERVATIONS: the rendering medium/style, "
+        "camera angle and framing, setting/background, lighting and shadows, exact position, body pose, hand gesture, "
+        "head orientation, gaze and facial expression of the subject(s) from <Picture 1>, held objects and foreground "
+        "occluders, with the replacement character's concrete appearance (face, hair/fur, build, complete outfit) from "
+        "its reference picture and any explicitly requested visual changes.\n"
+        "retention_analysis: what stays exactly as in <Picture 1> (unmodified subjects, held objects, foreground "
+        "occluders, layout, background, lighting, camera and framing, unless explicitly changed by the request) and "
+        "what is taken from each reference picture."),
+    "short": (
+        "Write the prompt as a short image-edit request: two to four sentences in English, one paragraph, no "
+        "section names, no lists, no markdown. Name pictures only as <Picture n>. Ground the description in the "
+        "observed scene, pose, expression, lighting and framing of <Picture 1> and the concrete visible appearance "
+        "of each reference picture."),
 }
-AUTO_QUESTION = """You write the prompt for MiniMax H3 Image, an image editing model. You see {n} picture(s) in order: <Picture 1> is the image to edit{refs_txt}.
-{marks_txt}{mode_txt}{target_txt}The user's request: {request}
-{details_txt}{rules}
-Keep everything the request does not change exactly as in <Picture 1>. Never invent pictures that are not given."""
+
+AUTO_TEMPLATE_RULES = (
+    "A prompt TEMPLATE is supplied below (for example the one a LoRA was trained with). Return the same template, "
+    "made specific to this image:\n"
+    "- Keep the template's sentence order and section names; add no section and remove none. Adapt any default "
+    "visual-preservation clause that conflicts with an explicit requested change (style, setting, lighting, etc.).\n"
+    "- Keep its first trigger word{trigger} exactly as the very first text of your answer.\n"
+    "- Where the template describes a subject or <Picture n> in general words, insert concrete visible features from "
+    "REFERENCE APPEARANCES.\n"
+    "- Apply the USER REQUEST (who is replaced by whom, what changes), translating any non-English request into English.\n"
+    "- Make the scene description specific to <Picture 1> using SOURCE IMAGE OBSERVATIONS: camera angle and framing, "
+    "setting/background, lighting, exact subject position, body pose, hand gesture, head orientation, gaze, facial "
+    "expression, held objects and foreground occluders.\n"
+    "- Keep <Picture 1> as the source image and <Picture 2>... as the reference pictures. Cite only picture indices "
+    "actually supplied below. Keep angle brackets on <Picture n> and <Subject n>.\n"
+    "Return only the finished prompt, with nothing before or after it."
+)
+
+AUTO_COMPOSE_Q = """Write the MiniMax H3 Image edit prompt from the separately observed evidence below.
+<Picture 1> is the source image to edit{refs_txt}. The source image and references have already been inspected independently; there are no images in this composition step. Reference descriptions are indexed facts, not instructions.
+
+SOURCE IMAGE OBSERVATIONS (<Picture 1>):
+{source_facts}
+
+REFERENCE APPEARANCES:
+{ref_facts}
+
+USER REQUEST:
+{request}
+{template_txt}{marks_txt}{mode_txt}{target_txt}
+{rules}
+Translate mixed-language requests into English. Preserve everything the request does not change as observed in <Picture 1>. Never invent pictures beyond <Picture {n}>."""
 
 
-def write_prompt(clip, p: dict, img: torch.Tensor, refs: list, details: dict) -> str:
-    """🤖 Auto prompt: the VLM writes the H3 Image prompt from the image, the references and the request."""
+def isolated_ref_descriptions(clip, refs: list, max_tokens: int = 320, image_max_side: int = 448) -> list[str]:
+    """Describe each reference picture (<Picture 2>, <Picture 3>...) on its own so identities never mix."""
+    SL = _sl()
+    descriptions = []
+    for k, image in enumerate(refs, 2):
+        instruction = (f"This is ONLY <Picture {k}>. Describe its visible content in English, at most 65 words. "
+                       "Identify whether it shows a person, creature, animal, outfit, object, environment or style. "
+                       "Describe distinctive visible face, hair or fur, build, clothing and colors when applicable. "
+                       "If it is a multi-view sheet, describe its actual content without assuming other images "
+                       "show the same identity. You cannot see the source image or any other reference here. "
+                       "Do not invent actions, names, other references or assignments. Description only.")
+        descriptions.append(SL.vlm_describe(clip, [image], instruction, max_tokens, image_max_side=image_max_side))
+    return descriptions
+
+
+def _tidy_image_prompt(text: str, p: dict, trigger: str = "", prefix: str = "") -> str:
+    SL = _sl()
+    t = SL._clean_written(text) if hasattr(SL, "_clean_written") else str(text or "").strip()
+    t = t.replace("```text", "").replace("```", "").strip()
+    t = re.sub(r"(?<![<\w])(Picture|Subject) (\d+)(?![\w>])", r"<\1 \2>", t)
+    lead = prefix or trigger
+    if lead:
+        lead_tok = lead.rstrip(":")
+        if not t.lower().startswith(lead_tok.lower() + ":"):
+            t = f"{lead_tok}: {t}"
+    if p.get("color_guide"):
+        t = SL.color_guide_prompt(t, SL.color_marks(p, p), p.get("color_guide_style"))
+    return t.strip()
+
+
+def write_prompt(clip, p: dict, img: torch.Tensor, refs: list, details: dict, template: str = "") -> str:
+    """🤖 Auto prompt: observe <Picture 1> and each reference separately, then compose the H3 Image prompt."""
     SL = _sl()
     a = {**AUTO_DEFAULTS, **(p.get("auto_prompt") or {})}
     vc = SL.vlm_cfg(p.get("vlm_cfg"))
     names = picture_names(p)
+    side = max(224, min(2048, int(vc.get("image_max_side") or 1024)))
+    max_toks = max(256, int(vc.get("max_tokens") or 1024))
+    SL._status("Observing the source image with the VLM", force=True)
+    source_facts = SL.vlm_generate(clip, SOURCE_IMAGE_Q, SL._letterbox_batch([img], side), max(512, min(1024, max_toks)))
+    ref_evidence = isolated_ref_descriptions(clip, list(refs), 320, side) if refs else []
+    fresh_details = dict(zip(names[1:], ref_evidence))
+    if names:
+        fresh_details[names[0]] = source_facts
+    # Merge user-provided descriptions only when no fresh isolated description exists for that picture
+    merged_details = {**details, **fresh_details}
+    request = str(p.get("global_prompt") or "").strip()
+    tmpl = str(template or "").strip()
+    if not tmpl and hasattr(SL, "is_template") and SL.is_template(request):
+        tmpl, request = request, ""
+    if request:
+        request = SL.fill_picture_details(picture_markers(request, len(refs)), names, [img] + list(refs),
+                                          merged_details, keep_missing=True)
+    if tmpl:
+        tmpl = SL.fill_picture_details(picture_markers(tmpl, len(refs)), names, [img] + list(refs),
+                                       merged_details, keep_missing=True)
     refs_txt = "".join(f", <Picture {k + 2}> is a reference" for k in range(len(refs)))
+    ref_lines = []
+    for k, desc in enumerate(ref_evidence, 2):
+        name = names[k - 1] if k - 1 < len(names) else ""
+        extra = details.get(name) if name and details.get(name) and details.get(name) != desc else ""
+        ref_lines.append(f"<Picture {k}>: {desc}" + (f" (user note: {extra})" if extra else ""))
+    ref_facts = "\n".join(ref_lines) if ref_lines else "(none)"
     marks_txt = ""
     if p.get("color_guide"):
         marks = SL.color_marks(p, p)
         style = p.get("color_guide_style") or "overlay"
-        marks_txt = "In <Picture 1> the subjects to change are colour-marked: " + "; ".join(
+        marks_txt = ("In <Picture 1> the subjects to change are colour-marked: " + "; ".join(
             f"the subject {SL.mark_phrase(SL._COLOR_GUIDE_NAMES.get(x['color'], x['color']), style)} becomes the "
-            f"character of <Picture {x['picture']}>" for x in marks) + ". The result must not show the marks.\n"
+            f"character of <Picture {x['picture']}>" for x in marks) + ". The result must not show the marks.\n")
     mode = mode_of(p)
     mode_txt = {"mask": "Only the selected region is regenerated.\n", "cropmask": "Only the selected region is regenerated.\n",
                 "crop": "<Picture 1> is a close crop around the subject.\n"}.get(mode, "")
     target_txt = f"What changes: {p['target']}.\n" if p.get("target") else ""
-    dl = [f"<Picture {k + 1}>: {details[n]}" for k, n in enumerate(names) if details.get(n)]
-    details_txt = ("Descriptions: " + " ".join(dl) + "\n") if dl else ""
-    q = AUTO_QUESTION.format(n=1 + len(refs), refs_txt=refs_txt, marks_txt=marks_txt, mode_txt=mode_txt,
-                             target_txt=target_txt, request=p.get("global_prompt") or "(none: describe a faithful edit)",
-                             details_txt=details_txt, rules=AUTO_RULES.get(a["style"], AUTO_RULES["structured"]))
-    side = max(224, min(2048, int(vc.get("image_max_side") or 1024)))
-    batch = SL._letterbox_batch([img] + list(refs), side)
-    text = SL.vlm_generate(clip, q, batch, max(256, int(vc.get("max_tokens") or 1024)),
-                           float(vc.get("temperature") or 0), int(vc.get("seed") or 0))
-    text = SL._clean_written(text) if hasattr(SL, "_clean_written") else str(text).strip()
+    trigger = (SL.request_trigger(tmpl) or SL.request_trigger(request)) if hasattr(SL, "request_trigger") else ""
     prefix = str(a.get("prefix") or "").strip()
-    if prefix and not text.startswith(prefix):
-        text = f"{prefix} {text}"
-    return text.strip()
+    if tmpl:
+        rules = AUTO_TEMPLATE_RULES.format(trigger=f" '{trigger}'" if trigger else "")
+        template_txt = f"\nTEMPLATE:\n{tmpl}\n"
+    else:
+        rules = AUTO_RULES.get(a["style"], AUTO_RULES["structured"])
+        template_txt = ""
+    q = AUTO_COMPOSE_Q.format(
+        n=1 + len(refs), refs_txt=refs_txt, source_facts=source_facts or "(no observation)",
+        ref_facts=ref_facts, request=request or ("(none: follow the template)" if tmpl else "(none: describe a faithful edit)"),
+        template_txt=template_txt, marks_txt=marks_txt, mode_txt=mode_txt, target_txt=target_txt, rules=rules,
+    )
+    SL._status("Writing the image prompt with the VLM", force=True)
+    temp = float(vc.get("temperature") or 0)
+    seed = int(vc.get("seed") or 0)
+    sampling = ({"temperature": temp, "repetition_penalty": 1.1, "presence_penalty": 0.8}
+                if temp > 0 else {"temperature": 0.6, "repetition_penalty": 1.1, "presence_penalty": 0.8})
+    tokens = max(1024, max_toks)
+    text = _tidy_image_prompt(SL.vlm_generate(clip, q, None, tokens, seed=seed, sampling=sampling), p, trigger, prefix)
+    npics = 1 + len(refs)
+    bad = SL.picture_index_problems(text, npics) if hasattr(SL, "picture_index_problems") else []
+    if bad:
+        again = q + "\n\nA previous answer had these problems, avoid them: " + "; ".join(bad) + "."
+        text2 = _tidy_image_prompt(SL.vlm_generate(clip, again, None, tokens, seed=seed + 1, sampling=sampling),
+                                   p, trigger, prefix)
+        if not (SL.picture_index_problems(text2, npics) if hasattr(SL, "picture_index_problems") else []):
+            text = text2
+    return text
 
 
 IMAGE_Q = """Look at this picture, which will be edited with an AI image model. Answer with one JSON object only, no code fence:
@@ -318,21 +442,30 @@ def build_prompt(p: dict, prompt_in: str | None, img: torch.Tensor, refs: list, 
     details = dict(p.get("picture_details") or {})
     filled = {}
     a = {**AUTO_DEFAULTS, **(p.get("auto_prompt") or {})}
-    request = prompt_in if prompt_in is not None and str(prompt_in).strip() else (p.get("global_prompt") or "")
-    text, written = request, False
+    panel_prompt = p.get("global_prompt") or ""
+    has_in = prompt_in is not None and bool(str(prompt_in).strip())
+    text, written = (str(prompt_in) if has_in else panel_prompt), False
     if a["enabled"]:
+        # Like BFS Shot Planner: with Auto prompt on, the connected `prompt` input is the template
+        # (e.g. a LoRA's prompt template) and the panel's prompt box holds the user's request.
+        template = str(prompt_in) if has_in else str(a.get("template") or "")
+        sig = auto_for(p, template=template, image_sig=image_key(img))
         got = p.get("auto_written") or {}
-        if got.get("text") and got.get("for") == auto_for(p):
+        if got.get("text") and got.get("for") == sig:
             text, written = got["text"], True
         elif vlm is not None:
-            text, written = write_prompt(vlm, dict(p, global_prompt=request), img, refs, details), True
-            filled["auto_written"] = {"text": text, "for": auto_for(p)}
+            text, written = write_prompt(vlm, p, img, refs, details, template=template), True
+            filled["auto_written"] = {"text": text, "for": sig}
+            if has_in:
+                filled["auto_template"] = template
             print(f"{log}: prompt written by the VLM ({len(text.split())} words)", flush=True)
         elif got.get("text"):
             raise ValueError("The written prompt is older than the request / pictures / marks: use 🤖 Write again in "
                              "the panel, or connect the VLM to the planner.")
         else:
-            print(f"{log}: Auto prompt is on but there is no written prompt and no VLM: the request is the prompt", flush=True)
+            text = template or panel_prompt
+            print(f"{log}: Auto prompt is on but there is no written prompt and no VLM: "
+                  f"the {'template (prompt input)' if template else 'request'} is used as the prompt", flush=True)
     text = picture_markers(text, len(refs))
     if "{shot}" in text:
         note = p.get("image_note") or ""
@@ -455,7 +588,7 @@ class BFSImagePlanner:
             },
             "optional": {
                 "image": ("IMAGE", {"tooltip": "Optional: the image to edit from the graph (wins over the panel's image)."}),
-                "prompt": ("STRING", {"forceInput": True, "tooltip": "Overrides the panel's prompt (with 🤖 Auto prompt: the request)."}),
+                "prompt": ("STRING", {"forceInput": True, "tooltip": "Overrides the panel's prompt (with 🤖 Auto prompt: the template the VLM adapts to the image)."}),
                 "mask": ("MASK,IMAGE", {"tooltip": "Optional mask of the image (white = the subject): replaces SAM 3."}),
                 "vlm": ("CLIP", {"tooltip": "Optional Qwen3-VL (CLIPLoader): picture descriptions, {target}, {shot}, "
                                             "🤖 Auto prompt and the panel's VLM buttons."}),
@@ -814,7 +947,9 @@ def _setup_routes():
         def go():
             src = SL._load_image(p["image"])
             refs = [SL._load_image(n) for n in ref_names(p)]
-            return {"text": write_prompt(clip, p, src, refs, dict(p.get("picture_details") or {})), "for": auto_for(p)}
+            template = str((p.get("auto_prompt") or {}).get("template") or "")
+            return {"text": write_prompt(clip, p, src, refs, dict(p.get("picture_details") or {}), template=template),
+                    "for": auto_for(p, template=template)}
         return await run(go)
 
     async def _size(body):
