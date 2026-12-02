@@ -113,7 +113,9 @@ class PromptTest(unittest.TestCase):
             calls.append((prompt, images is not None))
             if images is not None:
                 return "A woman in a red dress stands on a sunlit balcony looking right."
-            return "body_swap: subject_definitions: <Subject 1> is the knight in <Picture 2>. summary: Replace the woman on the sunlit balcony in <Picture 1> with <Subject 1>."
+            return ("body_swap: subject_definitions: <Subject 1> is the knight in <Picture 2>. "
+                    "summary: Replace the woman on the sunlit balcony in <Picture 1> with <Subject 1>. "
+                    "detailed_description: <Subject 1> stands on the sunlit balcony.")
         SL.vlm_generate = fake_gen
         SL.vlm_describe = lambda clip, imgs, instr, *a, **k: "a knight in silver armour"
         try:
@@ -129,6 +131,7 @@ class PromptTest(unittest.TestCase):
         self.assertIn("TEMPLATE:", calls[1][0])
         self.assertIn("Replace the woman with Picture 2", calls[1][0])
         self.assertIn("sunlit balcony", text)
+        self.assertNotIn("{layout}", text)
         self.assertEqual(filled["auto_template"], template)
         self.assertEqual(filled["auto_written"]["text"], text)
 

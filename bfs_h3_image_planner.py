@@ -274,8 +274,9 @@ AUTO_TEMPLATE_RULES = (
     "- Keep the template's sentence order and section names; add no section and remove none. Adapt any default "
     "visual-preservation clause that conflicts with an explicit requested change (style, setting, lighting, etc.).\n"
     "- Keep its first trigger word{trigger} exactly as the very first text of your answer.\n"
-    "- Where the template describes a subject or <Picture n> in general words, insert concrete visible features from "
-    "REFERENCE APPEARANCES.\n"
+    "- Where the template has a placeholder like {{details}} or describes a subject/<Picture n> in general words, "
+    "replace it with a concise, grammatical English noun phrase using the concrete visible features from "
+    "REFERENCE APPEARANCES (never paste raw full sentences like 'This image shows...' inside a clause).\n"
     "- Apply the USER REQUEST (who is replaced by whom, what changes), translating any non-English request into English.\n"
     "- Make the scene description specific to <Picture 1> using SOURCE IMAGE OBSERVATIONS: camera angle and framing, "
     "setting/background, lighting, exact subject position, body pose, hand gesture, head orientation, gaze, facial "
@@ -318,8 +319,9 @@ def isolated_ref_descriptions(clip, refs: list, max_tokens: int = 320, image_max
 
 def _tidy_image_prompt(text: str, p: dict, trigger: str = "", prefix: str = "") -> str:
     SL = _sl()
-    t = SL._clean_written(text) if hasattr(SL, "_clean_written") else str(text or "").strip()
-    t = t.replace("```text", "").replace("```", "").strip()
+    t = str(text or "").replace("```text", "").replace("```", "").strip()
+    if hasattr(SL, "scrub_meta"):
+        t = SL.scrub_meta(t)
     t = re.sub(r"(?<![<\w])(Picture|Subject) (\d+)(?![\w>])", r"<\1 \2>", t)
     lead = prefix or trigger
     if lead:
@@ -342,21 +344,14 @@ def write_prompt(clip, p: dict, img: torch.Tensor, refs: list, details: dict, te
     SL._status("Observing the source image with the VLM", force=True)
     source_facts = SL.vlm_generate(clip, SOURCE_IMAGE_Q, SL._letterbox_batch([img], side), max(512, min(1024, max_toks)))
     ref_evidence = isolated_ref_descriptions(clip, list(refs), 320, side) if refs else []
-    fresh_details = dict(zip(names[1:], ref_evidence))
-    if names:
-        fresh_details[names[0]] = source_facts
-    # Merge user-provided descriptions only when no fresh isolated description exists for that picture
-    merged_details = {**details, **fresh_details}
     request = str(p.get("global_prompt") or "").strip()
     tmpl = str(template or "").strip()
     if not tmpl and hasattr(SL, "is_template") and SL.is_template(request):
         tmpl, request = request, ""
     if request:
-        request = SL.fill_picture_details(picture_markers(request, len(refs)), names, [img] + list(refs),
-                                          merged_details, keep_missing=True)
+        request = picture_markers(request, len(refs))
     if tmpl:
-        tmpl = SL.fill_picture_details(picture_markers(tmpl, len(refs)), names, [img] + list(refs),
-                                       merged_details, keep_missing=True)
+        tmpl = picture_markers(tmpl, len(refs))
     refs_txt = "".join(f", <Picture {k + 2}> is a reference" for k in range(len(refs)))
     ref_lines = []
     for k, desc in enumerate(ref_evidence, 2):
